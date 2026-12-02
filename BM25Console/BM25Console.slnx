@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="BM25Console/BM25Console.csproj" />
+  <Project Path="BM25Mcp/BM25Mcp.csproj" />
+  <Project Path="BM25Search/BM25Search.csproj" />
+  <Project Path="MemoryMcp/MemoryMcp.csproj" />
+</Solution>
