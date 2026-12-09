@@ -3,16 +3,63 @@
     using System;
     using System.Threading.Tasks;
 
+    /*
+     
+Functie                 Bash	    Python	            PowerShell
+===================================================================================
+Tekst weergeven	        echo	    print()	            Write-Output
+Bestand lezen	        cat	        open()	            Get-Content
+Tekst zoeken	        grep	    re.search()	        Select-String
+Tekst vervangen	        sed	        re.sub()	        -replace
+Directory wijzigen	    cd	        os.chdir()	        Set-Location
+Directory tonen	        pwd	        os.getcwd()	        Get-Location
+Bestanden tonen	        ls	        os.listdir()	    Get-ChildItem
+Bestand verwijderen	    rm	        os.remove()	        Remove-Item
+Directory aanmaken	    mkdir	    os.mkdir()	        New-Item -ItemType Directory
+Bestand kopiëren	    cp	        shutil.copy()	    Copy-Item
+Wachten	                sleep	    time.sleep()	    Start-Sleep
+Processen tonen	        ps	        psutil (extern)	    Get-Process
+
+     */
+
     public class Program
     {
         private static async Task Main(string[] args)
         {
+            await ExecPowerShell2();
             await ExecPython();
             await ExecBash();
             await ExecPowerShell();
 
             Console.WriteLine("Press any key to close...");
             Console.ReadKey();
+        }
+
+        private static async Task ExecPowerShell2()
+        {
+            var f = await PowerShell.ExecutePowerShellAsync("""
+                @{
+                    Naam = "Jan"
+                    Leeftijd = 30
+                } | ConvertTo-Json
+                """);
+            Print(f);
+
+            var e = await PowerShell.ExecutePowerShellAsync("Get-Service | Where-Object Status -eq \"Running\"");
+            Print(e);
+
+            var d = await PowerShell.ExecutePowerShellAsync("(Get-Content \"C:\\DATA\\Sandbox\\2026-06-17.log\") -replace 'toolu_01EAmvf69evJsWGF7tPxVnYx', 'Sjaan-Billy'");
+            Print(d);
+
+            var c = await PowerShell.ExecutePowerShellAsync("Select-String -Path \"C:\\DATA\\Sandbox\\2026-06-17.log\" -Pattern \"toolu_01EAmvf69evJsWGF7tPxVnYx\"");
+            Print(c);
+
+            var a = await PowerShell.ExecutePowerShellAsync("Write-Output \"Hallo wereld\"");
+            Print(a);
+
+            var b = await PowerShell.ExecutePowerShellAsync("Get-Content \"C:\\DATA\\Sandbox\\2026-06-17.log\"");
+            Print(b);
+
         }
 
         private static async Task ExecPython()
