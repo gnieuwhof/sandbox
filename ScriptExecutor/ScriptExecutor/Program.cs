@@ -1,0 +1,97 @@
+﻿namespace ScriptExecutor
+{
+    using System;
+    using System.Threading.Tasks;
+
+    public class Program
+    {
+        private static async Task Main(string[] args)
+        {
+            await ExecPython();
+            await ExecBash();
+            await ExecPowerShell();
+
+            Console.WriteLine("Press any key to close...");
+            Console.ReadKey();
+        }
+
+        private static async Task ExecPython()
+        {
+            var a = await Python.ExecutePythonAsync(
+                """
+                import json
+
+                data = {"naam": "Jan", "leeftijd": 30}
+                print(json.dumps(data, indent=4))
+                """
+                );
+            Print(a);
+
+            var b = await Python.ExecutePythonAsync(
+                            """
+                import platform
+
+                print(platform.system())
+                print(platform.machine())
+                print(platform.python_version())
+                """
+                );
+            Print(b);
+        }
+
+        private static async Task ExecPowerShell()
+        {
+            string version1 = await Interpreter.GetInterpreterVersion("python");
+            string version2 = await Interpreter.GetInterpreterVersion("Python");
+            string version3 = await Interpreter.GetInterpreterVersion("powershell");
+            string version4 = await Interpreter.GetInterpreterVersion("powershell.exe");
+            string version5 = await Interpreter.GetInterpreterVersion("PowerShell");
+            string version6 = await Interpreter.GetInterpreterVersion("PowerShell.exe");
+            string version7 = await Interpreter.GetInterpreterVersion("pwsh");
+            string version8 = await Interpreter.GetInterpreterVersion("bash");
+            string bash = await Interpreter.GetInterpreterVersion(
+                @"C:\Program Files\Git\bin\bash.exe");
+
+            string powerShell5Version = PowerShell.GetPowerShellVersion("powershell");
+            string powerShell7Version = PowerShell.GetPowerShellVersion("pwsh");
+
+            string inter5 = await Interpreter.GetInterpreterVersion("powershell");
+            string inter7 = await Interpreter.GetInterpreterVersion("pwsh");
+        }
+
+        private static async Task ExecBash()
+        {
+            // Bestand uitlezen
+            await Go(Bash.ExecuteBashAsync, "cat /C/DATA/Sandbox/2026-06-17.log");
+
+            // Zoeken met grep
+            await Go(Bash.ExecuteBashAsync, "grep -i 'Nmdor' /C/DATA/Sandbox/2026-06-17.log");
+
+            // Tekst vervangen met sed
+            await Go(Bash.ExecuteBashAsync, "sed 's/high/xHigh/g' /C/DATA/Sandbox/2026-06-17.log");
+
+            // Directory wijzigen
+            await Go(Bash.ExecuteBashAsync, "cd /c/temp && ls -la");
+
+            // Meerdere commands
+            await Go(Bash.ExecuteBashAsync, """
+                cd /c/temp || exit 1
+                cat log.txt | grep -i 'error' | sort | uniq
+                """);
+        }
+
+        private static async Task Go(Func<string, Task<(string, string, int)>> func, string arg)
+        {
+            (string Output, string Error, int ExitCode) result = await func.Invoke(arg);
+
+            Console.Write(result.Output);
+            Console.WriteLine(result.Error);
+        }
+
+        private static void Print((string Output, string Error, int ExitCode) result)
+        {
+            Console.Write(result.Output);
+            Console.WriteLine(result.Error);
+        }
+    }
+}
