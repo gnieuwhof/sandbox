@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="McpConsole/McpConsole.csproj" />
+  <Project Path="McpServer/McpServer.csproj" />
+</Solution>
