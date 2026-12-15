@@ -5,6 +5,7 @@ namespace McpConsole
     using System.IO;
     using System.Linq;
     using System.Text.Json.Nodes;
+    using System.Threading.Tasks;
 
     public class Program
     {
@@ -12,13 +13,13 @@ namespace McpConsole
         private const string SqrtToolName = "sqrt";
         private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(10);
 
-        private static void Main()
+        private static async Task Main()
         {
-            if (StartClient() is var (client, operations))
+            if (await StartClientAsync() is var (client, operations))
             {
-                using (client)
+                await using (client)
                 {
-                    RunLoop(client, operations);
+                    await RunLoopAsync(client, operations);
                 }
             }
 
@@ -29,19 +30,19 @@ namespace McpConsole
             }
         }
 
-        private static (McpClient Client, string[] Operations)? StartClient()
+        private static async Task<(McpClient Client, string[] Operations)?> StartClientAsync()
         {
             McpClient? client = null;
             try
             {
                 client = new McpClient(Path.Combine(AppContext.BaseDirectory, "McpServer.exe"), RequestTimeout);
-                client.Initialize();
+                await client.InitializeAsync();
 
-                JsonArray tools = client.ListTools();
+                JsonArray tools = await client.ListToolsAsync();
                 Console.WriteLine("Tools offered by the MCP server:");
-                foreach (JsonNode? tool in tools)
+                foreach (JsonObject tool in tools.OfType<JsonObject>())
                 {
-                    Console.WriteLine($"- {tool?["name"]}: {tool?["description"]}");
+                    Console.WriteLine($"- {tool["name"]}: {tool["description"]}");
                 }
 
                 string[] operations = GetOperations(tools);
@@ -54,7 +55,11 @@ namespace McpConsole
             }
             catch (Exception ex) when (ex is Win32Exception or IOException or McpException or TimeoutException)
             {
-                client?.Dispose();
+                if (client is not null)
+                {
+                    await client.DisposeAsync();
+                }
+
                 Console.WriteLine($"Could not start MCP server: {ex.Message}");
                 return null;
             }
@@ -63,7 +68,7 @@ namespace McpConsole
         private static JsonObject? FindTool(JsonArray tools, string toolName) =>
             tools
                 .OfType<JsonObject>()
-                .FirstOrDefault(t => t["name"] is JsonValue name && name.TryGetValue(out string? value) && value == toolName);
+                .FirstOrDefault(t => t["name"].AsString() == toolName);
 
         private static string[] GetOperations(JsonArray tools)
         {
@@ -71,11 +76,7 @@ namespace McpConsole
                 && schema["properties"] is JsonObject properties
                 && properties["operation"] is JsonObject operation
                 && operation["enum"] is JsonArray values
-                ? values
-                    .OfType<JsonValue>()
-                    .Select(v => v.TryGetValue(out string? text) ? text : null)
-                    .OfType<string>()
-                    .ToArray()
+                ? values.Select(v => v.AsString()).OfType<string>().ToArray()
                 : [];
 
             return operations.Length > 0
@@ -83,20 +84,18 @@ namespace McpConsole
                 : throw new McpException($"The MCP server does not offer the '{CalculateToolName}' tool with a list of operations.");
         }
 
-        private static void RunLoop(McpClient client, string[] operations)
+        private static async Task RunLoopAsync(McpClient client, string[] operations)
         {
             while (true)
             {
                 Console.WriteLine();
-                Console.Write("1st input: ");
-                string? input1 = Console.ReadLine();
-                if (input1 is null or "quit")
+                int? first = ReadNumber("1st input: ", out bool quit);
+                if (quit)
                 {
                     break;
                 }
-                if (!int.TryParse(input1, out int first))
+                if (first is null)
                 {
-                    Console.WriteLine("Input is not a number.");
                     continue;
                 }
                 Console.Write($"Operation ({string.Join('/', operations)}): ");
@@ -111,30 +110,28 @@ namespace McpConsole
                     continue;
                 }
 
-                string toolName = operation == SqrtToolName ? SqrtToolName : CalculateToolName;
-                var arguments = toolName == SqrtToolName
+                bool isSqrt = operation == SqrtToolName;
+                JsonObject arguments = isSqrt
                     ? new JsonObject { ["value"] = first }
                     : new JsonObject { ["a"] = first, ["operation"] = operation };
-                if (toolName == CalculateToolName && operation != "negate")
+                if (operation is not (SqrtToolName or "negate"))
                 {
-                    Console.Write("2nd input: ");
-                    string? input2 = Console.ReadLine();
-                    if (input2 is null or "quit")
+                    int? second = ReadNumber("2nd input: ", out quit);
+                    if (quit)
                     {
                         break;
                     }
-                    if (!int.TryParse(input2, out int second))
+                    if (second is null)
                     {
-                        Console.WriteLine("Input is not a number.");
                         continue;
                     }
-                    arguments["b"] = second;
+                    arguments["b"] = second.Value;
                 }
 
                 try
                 {
-                    (string text, bool isError) = client.CallTool(toolName, arguments);
-                    Console.WriteLine(isError ? $"Error: {text}" : $"Result: {text}");
+                    McpToolResult result = await client.CallToolAsync(isSqrt ? SqrtToolName : CalculateToolName, arguments);
+                    Console.WriteLine(result.IsError ? $"Error: {result.Text}" : $"Result: {result.Text}");
                 }
                 catch (McpException ex)
                 {
@@ -146,6 +143,25 @@ namespace McpConsole
                     break;
                 }
             }
+        }
+
+        private static int? ReadNumber(string prompt, out bool quit)
+        {
+            Console.Write(prompt);
+            string? input = Console.ReadLine();
+            quit = input is null or "quit";
+            if (quit)
+            {
+                return null;
+            }
+
+            if (int.TryParse(input, out int number))
+            {
+                return number;
+            }
+
+            Console.WriteLine("Input is not a number.");
+            return null;
         }
     }
 }

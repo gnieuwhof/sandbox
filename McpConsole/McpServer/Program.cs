@@ -1,10 +1,9 @@
 namespace McpServer
 {
+    using System.Threading.Tasks;
+
     public class Program
     {
-        private static void Main()
-        {
-            Server.Run();
-        }
+        private static Task Main() => Server.RunAsync();
     }
 }

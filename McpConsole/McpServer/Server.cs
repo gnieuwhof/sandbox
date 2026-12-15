@@ -1,45 +1,89 @@
 namespace McpServer
 {
     using System;
+    using System.Collections.Concurrent;
+    using System.Collections.Generic;
+    using System.Globalization;
     using System.IO;
+    using System.Linq;
     using System.Text;
     using System.Text.Json;
     using System.Text.Json.Nodes;
+    using System.Threading;
+    using System.Threading.Tasks;
 
-    public static class Server
+    public sealed class Server
     {
+        private const double MaxDelayMilliseconds = 60_000;
+
+        private static readonly TimeSpan ShutdownGracePeriod = TimeSpan.FromSeconds(1);
         private static readonly string[] SupportedProtocolVersions = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
-        public static void Run()
+        private readonly StreamWriter stdout;
+        private readonly SemaphoreSlim writeLock = new(1, 1);
+        private readonly ConcurrentDictionary<string, CancellationTokenSource> runningRequests = new();
+        private readonly CancellationTokenSource shutdown = new();
+
+        private Server(StreamWriter stdout)
+        {
+            this.stdout = stdout;
+        }
+
+        public static async Task RunAsync()
         {
             using var stdin = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
             using var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
 
-            while (stdin.ReadLine() is { } line)
+            await new Server(stdout).ProcessAsync(stdin);
+        }
+
+        private async Task ProcessAsync(StreamReader stdin)
+        {
+            var pending = new List<Task>();
+
+            while (await stdin.ReadLineAsync() is { } line)
             {
                 if (string.IsNullOrWhiteSpace(line))
                 {
                     continue;
                 }
 
-                JsonObject? response = HandleMessage(line);
-                if (response is not null)
-                {
-                    stdout.Write(response.ToJsonString() + "\n");
-                }
+                pending.RemoveAll(task => task.IsCompleted);
+                pending.Add(HandleLineAsync(line));
+            }
+
+            shutdown.CancelAfter(ShutdownGracePeriod);
+            await Task.WhenAll(pending);
+        }
+
+        private async Task HandleLineAsync(string line)
+        {
+            try
+            {
+                await HandleLineCoreAsync(line);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Unhandled error while handling a message: {ex}");
             }
         }
 
-        private static JsonObject? HandleMessage(string line)
+        private async Task HandleLineCoreAsync(string line)
         {
-            JsonObject request;
+            JsonObject? request;
             try
             {
-                request = JsonNode.Parse(line)!.AsObject();
+                request = JsonNode.Parse(line) as JsonObject;
             }
-            catch (Exception ex) when (ex is JsonException or InvalidOperationException or NullReferenceException)
+            catch (JsonException)
             {
-                return Error(null, -32700, "Parse error");
+                request = null;
+            }
+
+            if (request is null)
+            {
+                await WriteAsync(Error(null, -32700, "Parse error"));
+                return;
             }
 
             JsonNode? id = request["id"]?.DeepClone();
@@ -48,14 +92,63 @@ namespace McpServer
 
             if (id is null)
             {
-                return null;
+                HandleNotification(method, parameters);
+                return;
             }
 
             if (method is null)
             {
-                return Error(id, -32600, "Invalid request: 'method' must be a string.");
+                await WriteAsync(Error(id, -32600, "Invalid request: 'method' must be a string."));
+                return;
             }
 
+            string key = id.ToJsonString();
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
+            if (!runningRequests.TryAdd(key, cancellation))
+            {
+                await WriteAsync(Error(id, -32600, $"Invalid request: id {key} is already in use."));
+                return;
+            }
+
+            JsonObject? response;
+            try
+            {
+                response = await DispatchAsync(id, method, parameters, cancellation.Token);
+            }
+            finally
+            {
+                runningRequests.TryRemove(key, out _);
+            }
+
+            if (response is not null)
+            {
+                await WriteAsync(response);
+            }
+        }
+
+        private void HandleNotification(string? method, JsonObject? parameters)
+        {
+            if (method == "notifications/cancelled"
+                && parameters?["requestId"] is JsonNode requestId
+                && runningRequests.TryGetValue(requestId.ToJsonString(), out CancellationTokenSource? cancellation))
+            {
+                TryCancel(cancellation);
+            }
+        }
+
+        private static void TryCancel(CancellationTokenSource cancellation)
+        {
+            try
+            {
+                cancellation.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        private static async Task<JsonObject?> DispatchAsync(JsonNode id, string method, JsonObject? parameters, CancellationToken cancellationToken)
+        {
             try
             {
                 return method switch
@@ -63,9 +156,13 @@ namespace McpServer
                     "initialize" => Result(id, Initialize(parameters)),
                     "ping" => Result(id, new JsonObject()),
                     "tools/list" => Result(id, ListTools()),
-                    "tools/call" => Result(id, CallTool(parameters)),
+                    "tools/call" => Result(id, await CallToolAsync(parameters, cancellationToken)),
                     _ => Error(id, -32601, $"Method not found: {method}"),
                 };
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return null;
             }
             catch (ArgumentException ex)
             {
@@ -77,13 +174,27 @@ namespace McpServer
             }
         }
 
+        private async Task WriteAsync(JsonObject message)
+        {
+            string payload = message.ToJsonString() + "\n";
+            await writeLock.WaitAsync();
+            try
+            {
+                await stdout.WriteAsync(payload);
+            }
+            finally
+            {
+                writeLock.Release();
+            }
+        }
+
         private static string? GetString(JsonNode? node) =>
             node is JsonValue value && value.TryGetValue(out string? text) ? text : null;
 
         private static JsonObject Initialize(JsonObject? parameters)
         {
             string? requested = GetString(parameters?["protocolVersion"]);
-            string version = Array.IndexOf(SupportedProtocolVersions, requested) >= 0 ? requested! : SupportedProtocolVersions[0];
+            string version = requested is not null && SupportedProtocolVersions.Contains(requested) ? requested : SupportedProtocolVersions[0];
 
             return new JsonObject
             {
@@ -132,10 +243,30 @@ namespace McpServer
                         ["required"] = new JsonArray("value"),
                     },
                 },
+                new JsonObject
+                {
+                    ["name"] = "delay",
+                    ["description"] = "Waits the given number of milliseconds and then reports how long it waited.",
+                    ["inputSchema"] = new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["properties"] = new JsonObject
+                        {
+                            ["milliseconds"] = new JsonObject
+                            {
+                                ["type"] = "number",
+                                ["minimum"] = 0,
+                                ["maximum"] = MaxDelayMilliseconds,
+                                ["description"] = "How long to wait, in milliseconds",
+                            },
+                        },
+                        ["required"] = new JsonArray("milliseconds"),
+                    },
+                },
             },
         };
 
-        private static JsonObject CallTool(JsonObject? parameters)
+        private static async Task<JsonObject> CallToolAsync(JsonObject? parameters, CancellationToken cancellationToken)
         {
             string? name = GetString(parameters?["name"]);
             JsonObject? arguments = parameters?["arguments"] as JsonObject;
@@ -144,6 +275,7 @@ namespace McpServer
             {
                 "calculate" => Calculate(arguments),
                 "sqrt" => Sqrt(arguments),
+                "delay" => await DelayAsync(arguments, cancellationToken),
                 _ => throw new ArgumentException($"Unknown tool: {name}"),
             };
         }
@@ -189,8 +321,20 @@ namespace McpServer
             return NumberResult(Math.Sqrt(value));
         }
 
+        private static async Task<JsonObject> DelayAsync(JsonObject? arguments, CancellationToken cancellationToken)
+        {
+            if (!TryGetNumber(arguments, "milliseconds", out double milliseconds)
+                || milliseconds is < 0 or > MaxDelayMilliseconds)
+            {
+                return ToolResult($"'milliseconds' must be a number from 0 to {MaxDelayMilliseconds}.", isError: true);
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(milliseconds), cancellationToken);
+            return ToolResult(string.Create(CultureInfo.InvariantCulture, $"Waited {milliseconds} ms."), isError: false);
+        }
+
         private static JsonObject NumberResult(double value) =>
-            ToolResult(value.ToString(System.Globalization.CultureInfo.InvariantCulture), isError: false);
+            ToolResult(value.ToString(CultureInfo.InvariantCulture), isError: false);
 
         private static bool TryGetNumber(JsonObject? arguments, string key, out double value)
         {
