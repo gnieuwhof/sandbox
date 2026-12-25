@@ -7,7 +7,7 @@
     using System.Text;
     using System.Threading.Tasks;
 
-    public abstract class ScriptSession(string workingDirectory = null)
+    public abstract class ScriptSession(string workingDirectory = null) : IScriptSession
     {
         protected const string CwdFileVariable = "SCRIPTEXECUTOR_CWD_FILE";
 
@@ -83,7 +83,11 @@
             }
         }
 
-        private static Process TryStart(ProcessStartInfo startInfo, out string error)
+        public void Dispose()
+        {
+        }
+
+        internal static Process TryStart(ProcessStartInfo startInfo, out string error)
         {
             try
             {
@@ -97,7 +101,7 @@
             }
         }
 
-        private static string GetExistingDirectory(string path)
+        internal static string GetExistingDirectory(string path)
         {
             for (var directory = new DirectoryInfo(path); directory is not null; directory = directory.Parent)
             {

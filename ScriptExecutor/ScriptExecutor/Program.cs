@@ -26,7 +26,7 @@ Processen tonen	        ps	        psutil (extern)	    Get-Process
     {
         private static async Task Main(string[] args)
         {
-            ScriptSession session = new BashSession();
+            IScriptSession session = new BashSession();
 
             while (true)
             {
@@ -37,21 +37,34 @@ Processen tonen	        ps	        psutil (extern)	    Get-Process
                     break;
                 }
 
-                ScriptSession switched = input switch
-                {
-                    ":bash" => new BashSession(session.WorkingDirectory),
-                    ":pwsh" => new PowerShellSession(session.WorkingDirectory),
-                    ":python" => new PythonSession(session.WorkingDirectory),
-                    _ => null
-                };
+                (string Output, string Error, int ExitCode) res;
 
-                if (switched is not null)
+                try
                 {
-                    session = switched;
-                    continue;
+                    IScriptSession switched = input switch
+                    {
+                        ":bash" => new BashSession(session.WorkingDirectory),
+                        ":pwsh" => new PowerShellSession(session.WorkingDirectory),
+                        ":python" => new PythonSession(session.WorkingDirectory),
+                        ":pbash" => new PersistentBashSession(session.WorkingDirectory),
+                        ":rpwsh" => new RunspacePowerShellSession(session.WorkingDirectory),
+                        _ => null
+                    };
+
+                    if (switched is not null)
+                    {
+                        IScriptSession previous = session;
+                        session = switched;
+                        previous.Dispose();
+                        continue;
+                    }
+
+                    res = await session.ExecuteAsync(input);
                 }
-
-                (string Output, string Error, int ExitCode) res = await session.ExecuteAsync(input);
+                catch (Exception ex)
+                {
+                    res = (string.Empty, ex.Message, -1);
+                }
 
                 Console.WriteLine(res.Output);
 
@@ -62,6 +75,8 @@ Processen tonen	        ps	        psutil (extern)	    Get-Process
                     Console.ResetColor();
                 }
             }
+
+            session.Dispose();
 
             //await ExecPowerShell2();
             //await ExecPython();
