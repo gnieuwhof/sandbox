@@ -26,13 +26,53 @@ Processen tonen	        ps	        psutil (extern)	    Get-Process
     {
         private static async Task Main(string[] args)
         {
-            await ExecPowerShell2();
-            await ExecPython();
-            await ExecBash();
-            await ExecPowerShell();
+            ScriptSession session = new BashSession();
 
-            Console.WriteLine("Press any key to close...");
-            Console.ReadKey();
+            while (true)
+            {
+                Console.Write($"[{session.GetType().Name}] {session.WorkingDirectory} $ ");
+                string input = Console.ReadLine();
+                if (input is null or "quit")
+                {
+                    break;
+                }
+
+                ScriptSession switched = input switch
+                {
+                    ":bash" => new BashSession(session.WorkingDirectory),
+                    ":pwsh" => new PowerShellSession(session.WorkingDirectory),
+                    ":python" => new PythonSession(session.WorkingDirectory),
+                    _ => null
+                };
+
+                if (switched is not null)
+                {
+                    session = switched;
+                    continue;
+                }
+
+                (string Output, string Error, int ExitCode) res = await session.ExecuteAsync(input);
+
+                Console.WriteLine(res.Output);
+
+                if (!string.IsNullOrWhiteSpace(res.Error))
+                {
+                    Console.ForegroundColor = ConsoleColor.Red;
+                    Console.WriteLine(res.Error);
+                    Console.ResetColor();
+                }
+            }
+
+            //await ExecPowerShell2();
+            //await ExecPython();
+            //await ExecBash();
+            //await ExecPowerShell();
+
+            if (!Console.IsInputRedirected)
+            {
+                Console.WriteLine("Press any key to close...");
+                Console.ReadKey();
+            }
         }
 
         private static async Task ExecPowerShell2()
